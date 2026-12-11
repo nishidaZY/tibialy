@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="en">
   <head>
     <title><%= content_for?(:title) ? yield(:title) : "TIBIALY" %></title>
     <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -55,10 +55,6 @@
         --danger:    #f0524f;
         --radius:    16px;
         --ease:      cubic-bezier(.2,.8,.2,1);
-
-        /* old names still used by inline styles in the views */
-        --sand: var(--bg); --cream: var(--surface); --tan: var(--gold); --brown: var(--text-2);
-        --dark: var(--text); --accent: var(--gold); --border: var(--line-2); --header-bg: var(--bg);
       }
 
       html { background: var(--bg); color-scheme: dark; }
@@ -73,10 +69,9 @@
       ::selection { background: rgba(227,176,74,0.3); }
       .serif { font-family: Faustina, Georgia, serif; font-weight: 500; letter-spacing: -0.01em; }
       .num   { font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
-      .tibia-gold { color: var(--gold); }
 
       /* ── Surfaces ──────────────────────────────────────────────────────────── */
-      .card, .card-bg {
+      .card {
         background: var(--surface);
         border: 1px solid var(--line);
         border-radius: var(--radius);
@@ -273,12 +268,17 @@
     // world pill: the world chosen on any page, used for live Market prices
     const pill = document.getElementById('world-pill');
     function showWorld() {
-      const w = localStorage.getItem('tibia_world');
+      let w = null;
+      try { w = localStorage.getItem('tibia_world'); } catch (e) {}
       document.getElementById('world-pill-name').textContent = w ? `Live prices · ${w}` : 'No world selected';
       document.getElementById('world-dot').classList.toggle('off', !w);
       pill.title = w ? 'World used for live Market prices — click to clear' : 'Pick your world on a page to see live Market prices';
     }
-    pill.addEventListener('click', () => { localStorage.removeItem('tibia_world'); showWorld(); });
+    pill.addEventListener('click', () => {
+      try { localStorage.removeItem('tibia_world'); } catch (e) {}
+      showWorld();
+      dispatchEvent(new CustomEvent('tibialy:world-cleared'));
+    });
     showWorld();
 
     // ⌘K / Ctrl+K: item search

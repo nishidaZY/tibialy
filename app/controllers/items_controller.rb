@@ -8,7 +8,7 @@ class ItemsController < ApplicationController
     @sort  = params[:sort] || "market"
     @page  = (params[:page] || 1).to_i.clamp(1, 99_999)
 
-    base = Item.where.not(market_item_id: nil)
+    base = Item.marketable
 
     if params[:fuzzy].present?
       fuzzy_names = Array(params[:fuzzy]).map(&:strip).reject(&:blank?).first(100)
@@ -27,7 +27,10 @@ class ItemsController < ApplicationController
     @total_pages = [(@total_count / PER_PAGE.to_f).ceil, 1].max
     @page        = @page.clamp(1, @total_pages)
 
-    @items = base.offset((@page - 1) * PER_PAGE).limit(PER_PAGE)
+    @items = base.includes(:buy_prices).offset((@page - 1) * PER_PAGE).limit(PER_PAGE)
+    @tracked_count, @npc_buy_count = Rails.cache.fetch(["items-counts", Item.maximum(:updated_at), NpcPrice.maximum(:updated_at)], expires_in: 1.hour) do
+      [Item.marketable.count, NpcPrice.buy.count]
+    end
   end
 
   def show
@@ -37,8 +40,11 @@ class ItemsController < ApplicationController
   end
 
   def names
-    items = Item.where.not(market_item_id: nil).pluck(:name)
-    render json: items
+    payload = Rails.cache.fetch(["item-names", Item.maximum(:updated_at)], expires_in: 1.hour) do
+      Item.marketable.pluck(:name).to_json
+    end
+    expires_in 1.hour, public: true
+    render body: payload, content_type: "application/json" if stale?(etag: Digest::SHA1.hexdigest(payload), public: true)
   end
 
   # Proxy to api.tibiamarket.top (avoids CORS). Only known servers and at most 300 numeric ids.
@@ -51,15 +57,24 @@ class ItemsController < ApplicationController
     ids   = params[:item_ids].to_s.split(",").filter_map { |i| Integer(i, exception: false) }.uniq.first(300).sort
     return render json: [] unless TibiaMarket.worlds.include?(world) && ids.any?
 
-    key  = ["market", world, Digest::SHA1.hexdigest(ids.join(","))]
-    body = Rails.cache.read(key) || MARKET_LAST[key.join(":")]&.then { |b, at| b if at > 7.days.ago }
-    unless Rails.cache.exist?(key)
-      fresh = fetch_market(world, ids)
-      if fresh
-        Rails.cache.write(key, fresh, expires_in: 10.minutes)
-        MARKET_LAST[key.join(":")] = [fresh, Time.current]
+    key      = ["market", world, Digest::SHA1.hexdigest(ids.join(","))]
+    last_key = key.join(":")
+    cached   = Rails.cache.read(key)
+    if cached
+      return render body: cached, content_type: "application/json"
+    end
+
+    fresh = fetch_market(world, ids)
+    if fresh
+      Rails.cache.write(key, fresh, expires_in: 10.minutes)
+      MARKET_LAST_LOCK.synchronize do
+        MARKET_LAST[last_key] = [fresh, Time.current]
         MARKET_LAST.shift while MARKET_LAST.size > 500
-        body = fresh
+      end
+      body = fresh
+    else
+      body = MARKET_LAST_LOCK.synchronize do
+        MARKET_LAST[last_key]&.then { |b, at| b if at > 7.days.ago }
       end
     end
     render body: body || "[]", content_type: "application/json"
@@ -67,6 +82,7 @@ class ItemsController < ApplicationController
 
   private
 
+  MARKET_LAST_LOCK = Mutex.new
   MARKET_LAST = {}            # last good answer per world + ids (served when the API fails)
 
   # limit: the API returns only 100 rows unless asked for more

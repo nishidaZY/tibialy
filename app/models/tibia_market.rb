@@ -3,15 +3,19 @@
 # here, one at a time, 5 s apart.
 module TibiaMarket
   LOCK = Mutex.new
-  @last_call = Time.at(0)
+  WORLDS_LOCK = Mutex.new
+  @last_call = nil
 
   # parsed JSON of GET /<path>, or nil (timeout, rate limit, anything else)
   def self.get(path, timeout: 10, retries: 1)
     require "net/http"
     data = LOCK.synchronize do
-      wait = 5.1 - (Time.current - @last_call)
-      sleep(wait) if wait.positive?
-      @last_call = Time.current
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      if @last_call
+        wait = 5.1 - (now - @last_call)
+        sleep(wait) if wait.positive?
+      end
+      @last_call = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       uri = URI("https://api.tibiamarket.top/#{path}")
       http = Net::HTTP.new(uri.host, uri.port)
       http.use_ssl = true
@@ -45,17 +49,29 @@ module TibiaMarket
 
   # never makes a page wait: the list is refreshed in the background
   def self.worlds
-    if (@worlds_at < 1.day.ago) && !@refreshing
-      @refreshing = true
+    should_refresh = WORLDS_LOCK.synchronize do
+      if (@worlds_at < 1.day.ago) && !@refreshing
+        @refreshing = true
+        true
+      else
+        false
+      end
+    end
+
+    if should_refresh
       Thread.new do
         list = get("world_data")
         names = list.is_a?(Array) ? list.filter_map { |w| w["name"] if w["name"].to_s.match?(/\A[A-Z][a-z]{2,15}\z/) } : []
-        @worlds = (KNOWN + names).uniq.sort.freeze
-        @worlds_at = names.any? ? Time.current : 23.hours.ago   # failed: try again within the hour
+        updated = (KNOWN + names).uniq.sort.freeze
+        WORLDS_LOCK.synchronize do
+          @worlds = updated
+          @worlds_at = names.any? ? Time.current : 23.hours.ago   # failed: try again within the hour
+        end
       ensure
-        @refreshing = false
+        WORLDS_LOCK.synchronize { @refreshing = false }
       end
     end
-    @worlds || KNOWN
+
+    WORLDS_LOCK.synchronize { @worlds || KNOWN }
   end
 end

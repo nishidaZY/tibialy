@@ -1,7 +1,8 @@
 // TIBIALY service worker: makes the site installable and quick to reopen.
 // Versioned files (sprites, scripts: ?v=...) and icons come from the cache once fetched; pages
-// try the network first and fall back to the last copy when offline. Market prices are always live.
-const CACHE = 'tibialy-v1';
+// and dynamic JSON (/stash/catalog, /items/names) try the network first and fall back to the
+// last copy when offline. Market prices are always live.
+const CACHE = 'tibialy-v2';
 
 self.addEventListener('install', e => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(
@@ -11,7 +12,7 @@ self.addEventListener('activate', e => e.waitUntil(
 self.addEventListener('fetch', e => {
   const req = e.request, url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/items/market_prices')) return;
-  const fixed = /^\/(stash|damage|icons|figures|assets)\//.test(url.pathname);
+  const fixed = url.pathname !== '/stash/catalog' && /^\/(stash|damage|icons|figures)\//.test(url.pathname);
   e.respondWith(fixed ? fromCache(req) : fromNetwork(req));
 });
 

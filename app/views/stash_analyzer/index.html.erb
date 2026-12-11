@@ -155,23 +155,39 @@
 
   // remembered server (shared with the Loot Analyzer)
   try { const w = localStorage.getItem("tibia_world"); if (w) serverSel.value = w; } catch (e) {}
-  serverSel.addEventListener("change", () => { try { localStorage.setItem("tibia_world", serverSel.value); } catch (e) {} TLFUI.showWorld(); if (results) priceAll(); });
+  serverSel.addEventListener("change", () => {
+    try {
+      if (serverSel.value) localStorage.setItem("tibia_world", serverSel.value);
+      else localStorage.removeItem("tibia_world");
+    } catch (e) {}
+    TLFUI.showWorld();
+    if (results) priceAll();
+  });
+  window.addEventListener("tibialy:world-cleared", () => {
+    serverSel.value = "";
+    resetMarket();
+    if (results) recalc();
+  });
 
   // ── data (loaded once, cached by the browser) ──────────────────────────────
   let dataPromise = null;
   function loadData() {
-    return dataPromise ||= (async () => {
-      const [atlas, ui, catalog, atlasImg] = await Promise.all([
-        fetch("<%= stash_v.("atlas.json") %>").then(r => r.json()),
-        fetch("<%= stash_v.("ui.json") %>").then(r => r.json()),
-        fetch("<%= stash_catalog_path %>").then(r => r.json()),
-        StashAnalyzer.loadImage("<%= stash_v.("atlas.png") %>"),
-      ]);
-      const names = {}; for (const [id, it] of Object.entries(catalog)) names[id] = it.n;
-      const index = {}; atlas.ids.forEach((id, i) => { if (!(id in index)) index[id] = i; });   // first cell: the single item
-      const byName = {}; for (const [id, it] of Object.entries(catalog)) byName[it.n.toLowerCase()] = +id;
-      return { atlas, ui, catalog, atlasImg, names, index, byName };
-    })();
+    if (!dataPromise) {
+      dataPromise = (async () => {
+        const [atlas, ui, catalog, atlasImg] = await Promise.all([
+          fetch("<%= stash_v.("atlas.json") %>").then(r => { if (!r.ok) throw new Error("Could not load atlas"); return r.json(); }),
+          fetch("<%= stash_v.("ui.json") %>").then(r => { if (!r.ok) throw new Error("Could not load UI data"); return r.json(); }),
+          fetch("<%= stash_catalog_path %>").then(r => { if (!r.ok) throw new Error("Could not load catalog"); return r.json(); }),
+          StashAnalyzer.loadImage("<%= stash_v.("atlas.png") %>"),
+        ]);
+        const names = {}; for (const [id, it] of Object.entries(catalog)) names[id] = it.n;
+        const index = {}; atlas.ids.forEach((id, i) => { if (!(id in index)) index[id] = i; });   // first cell: the single item
+        const byName = {}; for (const [id, it] of Object.entries(catalog)) byName[it.n.toLowerCase()] = +id;
+        const searchIndex = Object.entries(catalog).map(([id, it]) => [+id, it, it.n.toLowerCase()]);
+        return { atlas, ui, catalog, atlasImg, names, index, byName, searchIndex };
+      })().catch(err => { dataPromise = null; throw err; });
+    }
+    return dataPromise;
   }
 
   // ── screenshot in, selection ──────────────────────────────────────────────
@@ -272,7 +288,10 @@
   });
 
   // ── results table ──────────────────────────────────────────────────────────
-  const market = {};   // market_item_id -> price (what buyers pay)
+  let market = {};       // market_item_id -> price (what buyers pay) for marketWorld
+  let marketWorld = "";
+  let marketFailed = false;
+  function resetMarket() { market = {}; marketWorld = ""; marketFailed = false; }
   function spriteStyle(id, cell) {
     const i = cell ?? results.data.index[id]; if (i == null) return "";
     const c = results.data.atlas.cols;
@@ -383,7 +402,13 @@
   $("results-body").addEventListener("change", e => {
     const tr = e.target.closest("tr"); if (!tr) return;
     const i = +tr.dataset.i, s = results.slots[i];
-    if (e.target.matches("[data-qty]")) { s.count = Math.max(0, parseInt(e.target.value, 10) || 0); s.countSure = true; e.target.classList.replace("!border-amber-400", "!border-white/10"); recalc(); }
+    if (e.target.matches("[data-qty]")) {
+      s.count = Math.max(0, parseInt(e.target.value, 10) || 0);
+      s.countSure = true;
+      e.target.classList.replace("!border-amber-400", "!border-white/10");
+      $("check-count").textContent = results.slots.filter(sl => !sl.edited && (!sl.confident || !sl.countSure)).length || "";
+      recalc();
+    }
     if (e.target.matches("[data-name]")) {
       const id = results.data.byName[e.target.value.trim().toLowerCase()];
       if (id) { s.itemId = id; s.edited = true; rerenderRow(i); priceAll(); }
@@ -401,9 +426,9 @@
   function showPicks(input) {
     const q = input.value.trim().toLowerCase(), cat = results.data.catalog;
     if (q.length < 2) { pickBox.classList.add("hidden"); return; }
-    const all = Object.entries(cat).filter(([, it]) => it.n.toLowerCase().includes(q));
-    all.sort((a, b) => (b[1].n.toLowerCase().startsWith(q) - a[1].n.toLowerCase().startsWith(q)) || a[1].n.length - b[1].n.length);
-    pickList = all.slice(0, 12).map(([id]) => +id); pickSel = 0; pickFor = input;
+    const all = results.data.searchIndex.filter(([, , low]) => low.includes(q));
+    all.sort((a, b) => (b[2].startsWith(q) - a[2].startsWith(q)) || a[2].length - b[2].length);
+    pickList = all.slice(0, 12).map(([id]) => id); pickSel = 0; pickFor = input;
     pickBox.innerHTML = pickList.length ? pickList.map((id, k) => `<button type="button" data-pick="${id}" class="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-left text-[13.5px] ${k === 0 ? "bg-white/[.06]" : ""} hover:bg-white/[.08]"><span style="${spriteStyle(id)}" class="shrink-0"></span><span class="text-stone-100">${esc(cat[id].n)}</span>${cat[id].npc ? `<span class="ml-auto text-xs text-stone-500 num">${cat[id].npc.toLocaleString()} gp</span>` : ""}</button>`).join("")
       : '<p class="px-2 py-2 text-sm text-stone-500">No item with that name</p>';
     const r = input.getBoundingClientRect();
@@ -488,6 +513,12 @@
   function exportReady() {
     if (!results) return null;
     if (!serverSel.value) { exportNote("Select your world first: the list needs its Market prices."); return null; }
+    const cat = results.data.catalog;
+    const hasBetter = results.slots.some(sl => {
+      const it = cat[sl.itemId] || {}, qty = sl.count ?? 1, mp = market[it.m] ?? 0, npc = it.npc || 0;
+      return mp > 0 && mp * qty > npc * qty;
+    });
+    if (!hasBetter) { exportNote("Nothing sells better on the Market here (or its prices have not loaded)."); return null; }
     return marketText();
   }
   function exportNote(msg) { const n = $("export-note"); n.textContent = msg; n.classList.remove("hidden"); setTimeout(() => n.classList.add("hidden"), 4000); }
@@ -512,7 +543,9 @@
       const npcTotal = npc * qty, mTotal = mPrice > 0 ? mPrice * qty : 0;
       tr.querySelector("[data-npc]").innerHTML = gp(npc);
       tr.querySelector("[data-npc-total]").innerHTML = gp(npcTotal);
-      tr.querySelector("[data-mkt]").innerHTML = mPrice == null ? '<span class="skeleton inline-block w-14 h-4 align-middle">&nbsp;</span>' : gp(mPrice);
+      tr.querySelector("[data-mkt]").innerHTML = (!serverSel.value || (mPrice == null && marketFailed))
+        ? '<span class="text-stone-600">—</span>'
+        : (mPrice == null ? '<span class="skeleton inline-block w-14 h-4 align-middle">&nbsp;</span>' : gp(mPrice));
       tr.querySelector("[data-mkt-total]").innerHTML = gp(mTotal);
       const v = tr.querySelector("[data-verdict]");
       if (mTotal > npcTotal) v.innerHTML = '<span class="verdict market">Market</span>';
@@ -538,18 +571,38 @@
   }
 
   async function priceAll() {
-    if (!results || !serverSel.value) { if (results) recalc(); return; }
+    if (!results) return;
+    const world = serverSel.value;
+    if (world !== marketWorld) {
+      market = {};
+      marketWorld = world;
+    }
+    marketFailed = false;
+    if (!world) { recalc(); return; }
     const ids = [...new Set(results.slots.map(s => results.data.catalog[s.itemId]?.m).filter(Boolean))].filter(m => !(m in market));
     if (ids.length) {
+      TLFUI.sweep(true);
       try {
-        const r = await fetch(`${MARKET_API}?server=${encodeURIComponent(serverSel.value)}&item_ids=${ids.join(",")}`);
-        const list = await r.json();
-        if (!Array.isArray(list) || !list.length) throw new Error("no data");
+        const list = [];
+        for (let i = 0; i < ids.length; i += 300) {
+          const batch = ids.slice(i, i + 300);
+          const r = await fetch(`${MARKET_API}?server=${encodeURIComponent(world)}&item_ids=${batch.join(",")}`);
+          const chunk = await r.json();
+          if (Array.isArray(chunk)) list.push(...chunk);
+        }
+        if (world !== serverSel.value) return;
+        if (!list.length) throw new Error("no data");
         list.forEach(m => { market[m.id] = m.buy_offer > 0 ? m.buy_offer : (m.month_average_buy || 0); });
-        const age = TLFUI.marketAge(list, serverSel.value);
+        const age = TLFUI.marketAge(list, world);
         if (age.stale) setStatus(age.text, "text-amber-400");
         ids.forEach(m => { if (!(m in market)) market[m] = 0; });
-      } catch (e) { setStatus("Market prices are unavailable right now, so NPC prices are shown. Try again in a minute.", "text-amber-400"); }
+      } catch (e) {
+        if (world !== serverSel.value) return;
+        marketFailed = true;
+        setStatus("Market prices are unavailable right now, so NPC prices are shown. Try again in a minute.", "text-amber-400");
+      } finally {
+        TLFUI.sweep(false);
+      }
     }
     recalc();
     if (ids.length) applyView();   // new prices: re-sort (fixing a row alone does not move it)

@@ -107,7 +107,7 @@ Data files (committed):
 | Server | Ruby 3.4, Rails 7.2, SQLite |
 | Pages | ERB, Tailwind (CDN), Faustina + Geist fonts, line-art figures (`public/figures`) |
 | In the browser | Stash Analyzer (plain JavaScript, canvas), Fuse.js search, the calculator (Svelte bundle) |
-| Data | TibiaWiki (Nokogiri + HTTParty), Market prices from tibiamarket.top |
+| Data | TibiaWiki (Nokogiri), Market prices from tibiamarket.top |
 | Desktop | Electron (`desktop/`), installers for Windows (NSIS) and Mac (dmg) |
 
 ## Getting started
@@ -163,7 +163,7 @@ equivalent is in `native-app/`.
 ## Deploy (Render, free)
 
 1. On [render.com](https://render.com): **New → Blueprint**, pick the repository. `render.yaml`
-   creates a free web service. `bin/render-build.sh` installs gems, compiles assets, then
+   creates a free web service. `bin/render-build.sh` installs gems, then
    creates and seeds the SQLite database on every deploy.
 2. The site runs at `https://<name>.onrender.com`. Free instances sleep after 15 idle minutes,
    so the first visit after that takes about 30 s.

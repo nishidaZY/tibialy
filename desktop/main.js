@@ -18,11 +18,21 @@ function createWindow() {
   win.webContents.on('did-fail-load', (_e, code, _desc, url, isMain) => {
     if (isMain && code !== -3) win.loadFile(path.join(__dirname, 'offline.html'), { query: { url: URL_BASE } });
   });
+  const openSafeExternal = (url) => {
+    try {
+      const u = new URL(url);
+      if (u.protocol === 'http:' || u.protocol === 'https:') shell.openExternal(url);
+    } catch {}
+  };
   // other sites (TibiaWiki, tibiatools…) open in the normal browser
-  win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.setWindowOpenHandler(({ url }) => { openSafeExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => {
-    const u = new URL(url);
-    if (u.protocol !== 'file:' && u.host !== HOST) { e.preventDefault(); shell.openExternal(url); }
+    try {
+      const u = new URL(url);
+      if (u.protocol !== 'file:' && u.host !== HOST) { e.preventDefault(); openSafeExternal(url); }
+    } catch {
+      e.preventDefault();
+    }
   });
   open();
 }

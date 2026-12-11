@@ -1,6 +1,5 @@
 <% content_for :title, "Loot Analyzer – TIBIALY" %>
 
-<div id="sweep-anchor"></div>
 <section class="grid grid-cols-1 lg:grid-cols-[1fr_1.35fr] gap-4 mb-4">
   <div class="card p-6 sm:p-8 flex flex-col" data-rise style="--d:0">
     <p class="label mb-3">Loot Analyzer</p>
@@ -120,7 +119,14 @@ const unknownContainer = document.getElementById("unknown-container");
 
 // the world is shared with the other pages (and shown in the header)
 try { const w = localStorage.getItem("tibia_world"); if (w) serverSel.value = w; } catch (e) {}
-serverSel.addEventListener("change", () => { try { localStorage.setItem("tibia_world", serverSel.value); } catch (e) {} TLFUI.showWorld(); });
+serverSel.addEventListener("change", () => {
+  try {
+    if (serverSel.value) localStorage.setItem("tibia_world", serverSel.value);
+    else localStorage.removeItem("tibia_world");
+  } catch (e) {}
+  TLFUI.showWorld();
+});
+window.addEventListener("tibialy:world-cleared", () => { serverSel.value = ""; });
 
 // ── Security: HTML-escape values injected into innerHTML ───────────────────
 function escapeHtml(s) {
@@ -186,15 +192,49 @@ function gp(n) {
 
 function setStatus(msg, cls = "text-stone-300") {
   statusBar.className = `text-center py-4 text-sm ${cls}`;
-  statusBar.innerHTML = msg;
+  statusBar.textContent = msg;
   statusBar.classList.remove("hidden");
 }
 
 function clearStatus() { statusBar.classList.add("hidden"); }
 
-clearBtn.addEventListener("click", () => {
+function pick(selector, activeBtn) {
+  document.querySelectorAll(selector).forEach(b => {
+    const on = b === activeBtn;
+    b.classList.toggle('bg-amber-700', on);
+    b.classList.toggle('text-white', on);
+    b.classList.toggle('bg-stone-800', !on);
+    b.classList.toggle('text-stone-300', !on);
+  });
+}
+
+function resetFilters() {
   currentVerdict = 'all';
   currentSort    = 'high';
+  pick('.filter-btn', document.querySelector('.filter-btn'));
+  pick('.sort-btn', document.querySelector('.sort-btn'));
+}
+
+function renderSummary(itemCount, totalNPC, totalBest) {
+  const gpFmt = n => Math.round(n).toLocaleString() + '<span class="text-lg text-stone-500 font-sans"> gp</span>';
+  summaryBar.classList.remove("hidden");
+  TLFUI.count(document.getElementById("sum-parsed"), itemCount);
+  TLFUI.count(document.getElementById("sum-npc"), totalNPC, gpFmt);
+  TLFUI.count(document.getElementById("sum-best"), totalBest, gpFmt);
+
+  const savings = totalBest - totalNPC;
+  const savingsEl = document.getElementById("sum-savings");
+  if (savings > 100) {
+    savingsEl.innerHTML = `<span class="text-green-400">+${gp(savings)}</span> vs selling everything to NPCs (+${Math.round(savings / Math.max(totalNPC, 1) * 100)}%)`;
+  } else {
+    savingsEl.textContent = "Same as NPC prices";
+  }
+}
+
+clearBtn.addEventListener("click", () => {
+  resetFilters();
+  marketList = [];
+  marketWorld = "";
   lootInput.value = "";
   statusBar.classList.add("hidden");
   summaryBar.classList.add("hidden");
@@ -250,11 +290,11 @@ analyzeBtn.addEventListener("click", async () => {
   }
 
   // Render table with NPC data (market = loading...)
-  const rowMap = {}; // market_item_id -> row element
   const found    = results.filter(r => r.found);
   const unfound  = results.filter(r => !r.found);
+  const rowEls   = [];
 
-  found.forEach(r => {
+  found.forEach((r, idx) => {
     const tr = document.createElement("tr");
     tr.className = "";
     const imgSrc  = safeUrl(r.image_url);
@@ -285,7 +325,7 @@ analyzeBtn.addEventListener("click", async () => {
         ? `https://www.tibiawiki.com.br/wiki/${encodeURIComponent(r.best_npc_buyer.replace(/ /g, '_'))}`
         : '';
       const npcSubtext = r.best_npc_buyer
-        ? `<div class="text-xs text-stone-400"><a href="${npcWikiUrl}" target="_blank" class="hover:text-white text-stone-300">${escapeHtml(r.best_npc_buyer)}</a>${r.npc_location ? ' · ' + escapeHtml(r.npc_location) : ''}</div>`
+        ? `<div class="text-xs text-stone-400"><a href="${npcWikiUrl}" target="_blank" rel="noopener" class="hover:text-white text-stone-300">${escapeHtml(r.best_npc_buyer)}</a>${r.npc_location ? ' · ' + escapeHtml(r.npc_location) : ''}</div>`
         : '';
       tr.innerHTML = `
         <td class="px-4 py-3 text-center">${imgCell}</td>
@@ -297,17 +337,17 @@ analyzeBtn.addEventListener("click", async () => {
         <td class="px-4 py-3 text-right text-amber-400">${gp(r.npc_buy_price)}</td>
         <td class="px-4 py-3 text-right text-amber-300">${gp(r.npc_total)}</td>
         <td class="px-4 py-3 text-right market-price" data-id="${r.market_item_id || ''}">
-          <span class="skeleton inline-block w-16 h-4 align-middle">&nbsp;</span>
+          ${r.market_item_id ? '<span class="skeleton inline-block w-16 h-4 align-middle">&nbsp;</span>' : '<span class="text-stone-600 text-xs">—</span>'}
         </td>
         <td class="px-4 py-3 text-right market-total" data-qty="${r.quantity}" data-npc="${r.npc_total}">
-          <span class="text-stone-500">…</span>
+          <span class="text-stone-500">${r.market_item_id ? '…' : '—'}</span>
         </td>
         <td class="px-4 py-3 text-center sell-verdict">
           <span class="text-stone-500">…</span>
         </td>
       `;
-      if (r.market_item_id) rowMap[r.market_item_id] = tr;
     }
+    rowEls[idx] = tr;
     resultsBody.appendChild(tr);
   });
 
@@ -320,23 +360,29 @@ analyzeBtn.addEventListener("click", async () => {
     unknownContainer.classList.remove("hidden");
   }
 
-  // Step 2: Fetch market prices from TibiaMarket API
+  // Step 2: Fetch market prices from TibiaMarket API (chunked to 300 IDs max per request)
+  marketList = [];
+  marketWorld = server;
   if (market_ids.length > 0) {
     setStatus(`Fetching ${server} Market prices…`); TLFUI.sweep(true);
     try {
-      const url = `${MARKET_API}?server=${encodeURIComponent(server)}&item_ids=${market_ids.join(",")}`;
-      const mResp = await fetch(url);
-      const mData = await mResp.json();
+      const mData = [];
+      for (let i = 0; i < market_ids.length; i += 300) {
+        const batch = market_ids.slice(i, i + 300);
+        const url = `${MARKET_API}?server=${encodeURIComponent(server)}&item_ids=${batch.join(",")}`;
+        const mResp = await fetch(url);
+        const chunk = await mResp.json();
+        if (Array.isArray(chunk)) mData.push(...chunk);
+      }
 
       // Build map: market_item_id -> market data
       const marketMap = {};
-      (mData || []).forEach(m => { marketMap[m.id] = m; });
+      mData.forEach(m => { marketMap[m.id] = m; });
 
       let totalNPC = 0, totalBest = 0;
-      marketList = []; marketWorld = server;
 
-      // Update each row
-      found.forEach(r => {
+      // Update each row directly (handles duplicate items and items without market IDs)
+      found.forEach((r, idx) => {
         totalNPC += r.npc_total;
 
         // Currency rows: best = gold value, no market lookup
@@ -345,33 +391,31 @@ analyzeBtn.addEventListener("click", async () => {
           return;
         }
 
-        const tr = rowMap[r.market_item_id];
-        if (!tr) {
-          // No market ID — NPC is the best we can do
+        const tr = rowEls[idx];
+        const priceCell   = tr.querySelector(".market-price");
+        const totalCell   = tr.querySelector(".market-total");
+        const verdictCell = tr.querySelector(".sell-verdict");
+
+        if (!r.market_item_id) {
           totalBest += r.npc_total;
-          // Find row by matched_name and mark verdict
-          const rows = resultsBody.querySelectorAll('tr:not(.verdict-currency)');
-          rows.forEach(row => {
-            const name = row.querySelector('td:nth-child(2) .text-amber-100')?.textContent?.trim();
-            if (name === r.matched_name && !row.classList.contains('verdict-npc')) {
-              row.classList.add(r.npc_total > 0 ? 'verdict-npc' : 'verdict-nodata');
-            }
-          });
+          if (r.npc_total > 0) {
+            verdictCell.innerHTML = '<span class="verdict npc">NPC</span>';
+            tr.classList.add('verdict-npc');
+          } else {
+            verdictCell.innerHTML = '<span class="text-stone-500 text-xs">—</span>';
+            tr.classList.add('verdict-nodata');
+          }
           return;
         }
 
-        const mRow   = r.market_item_id ? marketMap[r.market_item_id] : null;
+        const mRow   = marketMap[r.market_item_id];
         const mPrice = mRow ? (mRow.buy_offer > 0 ? mRow.buy_offer : mRow.month_average_buy) : -1;
         const mTotal = mPrice > 0 ? mPrice * r.quantity : -1;
         if (mTotal > r.npc_total) marketList.push({ n: r.matched_name, qty: r.quantity, mp: mPrice, total: mTotal, gain: mTotal - r.npc_total });
 
         // Best per item = whichever pays more
         totalBest += mTotal > r.npc_total ? mTotal : r.npc_total;
-        if (tr) tr.dataset.bestTotal = Math.max(r.npc_total, mTotal > 0 ? mTotal : 0);
-
-        const priceCell   = tr.querySelector(".market-price");
-        const totalCell   = tr.querySelector(".market-total");
-        const verdictCell = tr.querySelector(".sell-verdict");
+        tr.dataset.bestTotal = Math.max(r.npc_total, mTotal > 0 ? mTotal : 0);
 
         if (mPrice > 0) {
           priceCell.innerHTML = `<span class="text-sky-400">${gp(mPrice)}</span>`;
@@ -400,20 +444,7 @@ analyzeBtn.addEventListener("click", async () => {
         }
       });
 
-      // Summary bar
-      const gpFmt = n => Math.round(n).toLocaleString() + '<span class="text-lg text-stone-500 font-sans"> gp</span>';
-      summaryBar.classList.remove("hidden");
-      TLFUI.count(document.getElementById("sum-parsed"), results.length);
-      TLFUI.count(document.getElementById("sum-npc"), totalNPC, gpFmt);
-      TLFUI.count(document.getElementById("sum-best"), totalBest, gpFmt);
-
-      const savings = totalBest - totalNPC;
-      const savingsEl = document.getElementById("sum-savings");
-      if (savings > 100) {
-        savingsEl.innerHTML = `<span class="text-green-400">+${gp(savings)}</span> vs selling everything to NPCs (+${Math.round(savings / Math.max(totalNPC, 1) * 100)}%)`;
-      } else {
-        savingsEl.textContent = "Same as NPC prices";
-      }
+      renderSummary(results.length, totalNPC, totalBest);
 
       const age = TLFUI.marketAge(mData, server);
       age.text ? setStatus(age.text, age.stale ? "text-amber-400" : "text-stone-500") : clearStatus();
@@ -423,42 +454,48 @@ analyzeBtn.addEventListener("click", async () => {
     } catch(e) {
       TLFUI.sweep(false);
       setStatus("Could not fetch Market prices (the API may be down). NPC prices shown.", "text-amber-400");
-      found.forEach(r => {
-        const tr = rowMap[r.market_item_id];
-        if (!tr) return;
-        tr.querySelector(".market-price").innerHTML = '<span class="text-[#f0524f] text-xs">API error</span>';
+      let totalNPC = 0;
+      found.forEach((r, idx) => {
+        totalNPC += r.npc_total;
+        if (r.is_currency) return;
+        const tr = rowEls[idx];
+        if (r.market_item_id) tr.querySelector(".market-price").innerHTML = '<span class="text-[#f0524f] text-xs">API error</span>';
         tr.querySelector(".market-total").innerHTML = '<span class="text-stone-500">—</span>';
         if (r.npc_total > 0) {
           tr.querySelector(".sell-verdict").innerHTML = '<span class="verdict npc">NPC</span>';
+          tr.classList.add("verdict-npc");
         } else {
           tr.querySelector(".sell-verdict").innerHTML = '<span class="text-stone-500">—</span>';
+          tr.classList.add("verdict-nodata");
         }
       });
+      renderSummary(results.length, totalNPC, totalNPC);
+      applyFilterAndSort();
     }
   } else {
-    // No market IDs — no market data available
-    setStatus("No market IDs found. Run <code>rake tibia:sync_market_ids</code> to enable market comparison.", "text-amber-400");
-    found.forEach(r => {
-      const tr = rowMap[r.market_item_id];
-      if (!tr) return;
-      tr.querySelector(".market-price").innerHTML = '<span class="text-stone-500 text-xs">Run sync</span>';
-      tr.querySelector(".market-total").innerHTML = '<span class="text-stone-500">—</span>';
-      tr.querySelector(".sell-verdict").innerHTML = r.npc_total > 0
-        ? '<span class="verdict npc">NPC</span>'
-        : '<span class="text-stone-500">—</span>';
+    // Currency-only or non-market items: render NPC / currency summary cleanly
+    let totalNPC = 0;
+    found.forEach((r, idx) => {
+      totalNPC += r.npc_total;
+      if (r.is_currency) return;
+      const tr = rowEls[idx];
+      if (r.npc_total > 0) {
+        tr.querySelector(".sell-verdict").innerHTML = '<span class="verdict npc">NPC</span>';
+        tr.classList.add("verdict-npc");
+      } else {
+        tr.querySelector(".sell-verdict").innerHTML = '<span class="text-stone-500">—</span>';
+        tr.classList.add("verdict-nodata");
+      }
     });
+    renderSummary(results.length, totalNPC, totalNPC);
+    applyFilterAndSort();
   }
 });
 
 // Filter buttons
 document.querySelectorAll('.filter-btn').forEach(btn => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('.filter-btn').forEach(b => {
-      b.classList.remove('bg-amber-700', 'text-white');
-      b.classList.add('bg-stone-800', 'text-stone-300');
-    });
-    btn.classList.add('bg-amber-700', 'text-white');
-    btn.classList.remove('bg-stone-800', 'text-stone-300');
+    pick('.filter-btn', btn);
     currentVerdict = btn.dataset.verdict;
     applyFilterAndSort();
   });
@@ -467,12 +504,7 @@ document.querySelectorAll('.filter-btn').forEach(btn => {
 // Sort buttons
 document.querySelectorAll('.sort-btn').forEach(btn => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('.sort-btn').forEach(b => {
-      b.classList.remove('bg-amber-700', 'text-white');
-      b.classList.add('bg-stone-800', 'text-stone-300');
-    });
-    btn.classList.add('bg-amber-700', 'text-white');
-    btn.classList.remove('bg-stone-800', 'text-stone-300');
+    pick('.sort-btn', btn);
     currentSort = (btn.id === 'sort-high') ? 'high' : 'low';
     applyFilterAndSort();
   });
@@ -480,22 +512,13 @@ document.querySelectorAll('.sort-btn').forEach(btn => {
 
 // Reset filters/sort when a new analysis starts
 analyzeBtn.addEventListener('click', () => {
-  currentVerdict = 'all';
-  currentSort    = 'high';
-  document.querySelectorAll('.filter-btn').forEach((b, i) => {
-    if (i === 0) { b.classList.add('bg-amber-700','text-white'); b.classList.remove('bg-stone-800','text-stone-300'); }
-    else { b.classList.remove('bg-amber-700','text-white'); b.classList.add('bg-stone-800','text-stone-300'); }
-  });
-  document.querySelectorAll('.sort-btn').forEach((b, i) => {
-    if (i === 0) { b.classList.add('bg-amber-700','text-white'); b.classList.remove('bg-stone-800','text-stone-300'); }
-    else { b.classList.remove('bg-amber-700','text-white'); b.classList.add('bg-stone-800','text-stone-300'); }
-  });
+  resetFilters();
   document.getElementById("filter-bar").classList.add("hidden");
 }, true);
 
-// Allow Ctrl+Enter to analyze
+// Allow Ctrl+Enter / Cmd+Enter to analyze
 lootInput.addEventListener("keydown", e => {
-  if (e.ctrlKey && e.key === "Enter") analyzeBtn.click();
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") analyzeBtn.click();
 });
 </script>
 

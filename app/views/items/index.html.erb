@@ -28,12 +28,12 @@
   <div class="grid grid-cols-2 gap-4">
     <div class="card p-5 flex flex-col justify-between" data-rise style="--d:1">
       <p class="label">Items tracked</p>
-      <p class="serif text-[40px] leading-none num mt-4" data-count="<%= Item.where.not(market_item_id: nil).count %>">0</p>
+      <p class="serif text-[40px] leading-none num mt-4" data-count="<%= @tracked_count %>">0</p>
       <p class="text-xs text-stone-500 mt-2">with a Market id</p>
     </div>
     <div class="card p-5 flex flex-col justify-between" data-rise style="--d:2">
       <p class="label">NPC buyers</p>
-      <p class="serif text-[40px] leading-none num mt-4" data-count="<%= NpcPrice.buy.count %>">0</p>
+      <p class="serif text-[40px] leading-none num mt-4" data-count="<%= @npc_buy_count %>">0</p>
       <p class="text-xs text-stone-500 mt-2">buy offers known</p>
     </div>
     <a href="/loot" class="card card-hover p-5 col-span-2 flex items-center justify-between gap-4 group" data-rise style="--d:3">
@@ -88,7 +88,7 @@
       <tbody class="stagger">
         <% offset = (@page - 1) * ItemsController::PER_PAGE %>
         <% @items.each_with_index do |item, i| %>
-          <tr class="cursor-pointer" onclick="window.location='<%= item_path(item.slug) %>'" data-market-id="<%= item.market_item_id.to_i %>">
+          <tr class="cursor-pointer" data-href="<%= item_path(item.slug) %>" data-market-id="<%= item.market_item_id.to_i %>">
             <td class="text-xs text-stone-500 num"><%= offset + i + 1 %></td>
             <td>
               <div class="flex items-center gap-3">
@@ -309,17 +309,21 @@ window.TLF = (function(){
     if (!fuse) return null;
     var words = q.trim().split(/\s+/).filter(function(w){ return w.length >= 2; });
     if (!words.length) return [];
-    var sets = words.map(function(word){
-      var results = fuse.search(word);
-      var s = {};
-      results.forEach(function(r){ s[r.item] = true; });
-      return s;
+    var scores = new Map();
+    var counts = new Map();
+    words.forEach(function(word){
+      fuse.search(word).forEach(function(r){
+        counts.set(r.item, (counts.get(r.item) || 0) + 1);
+        scores.set(r.item, (scores.get(r.item) || 0) + (r.score || 0));
+      });
     });
     var threshold = Math.ceil(words.length * 0.55);
-    return allNames.filter(function(name){
-      var hits = sets.reduce(function(count, s){ return count + (s[name] ? 1 : 0); }, 0);
-      return hits >= threshold;
+    var matched = [];
+    counts.forEach(function(hits, name){
+      if (hits >= threshold) matched.push([name, hits, scores.get(name) / hits]);
     });
+    matched.sort(function(a, b){ return (b[1] - a[1]) || (a[2] - b[2]); });
+    return matched.slice(0, 100).map(function(m){ return m[0]; });
   }
 
   inp.addEventListener("input", function(){
@@ -373,8 +377,22 @@ window.TLF = (function(){
     if (window.TLF) window.TLF.currentWorld = w;
 
     TLFUI.showWorld();
+    if (!w && window.TLF) window.TLF.restoreDbPrices();
+  });
 
-    // Fetch happens on Search (page reload); world selection just saves the preference.
+  window.addEventListener('tibialy:world-cleared', function(){
+    ws.value = '';
+    if (window.TLF) {
+      window.TLF.currentWorld = '';
+      window.TLF.restoreDbPrices();
+    }
+  });
+
+  // Row click navigation: preserve normal link / Cmd+click / Ctrl+click behavior
+  document.getElementById('items-results').addEventListener('click', function(e){
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.target.closest('a')) return;
+    var tr = e.target.closest('tr[data-href]');
+    if (tr) window.location.href = tr.getAttribute('data-href');
   });
 })();
 </script>

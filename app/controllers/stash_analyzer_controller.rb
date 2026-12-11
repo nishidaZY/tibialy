@@ -14,8 +14,8 @@ class StashAnalyzerController < ApplicationController
   # what the stash's "Total Sell To Value" order uses. Changes only with the data, so it is cached
   # and served with a long-lived ETag.
   def catalog
-    atlas = atlas_items
-    payload = Rails.cache.fetch(["stash-catalog", Item.maximum(:updated_at), atlas_mtime, atlas.size]) do
+    payload = Rails.cache.fetch(["stash-catalog", Item.maximum(:updated_at), atlas_mtime, atlas_byte_size]) do
+      atlas = atlas_items
       ids = atlas.keys.map(&:to_i)
       by_market = Item.where(market_item_id: ids).index_by(&:market_item_id)
       unknown = atlas.reject { |id, _| by_market.key?(id.to_i) }.values.map { |v| v["n"].downcase }
@@ -39,13 +39,14 @@ class StashAnalyzerController < ApplicationController
 
   def atlas_path = Rails.root.join("public/stash/atlas.json")
   def atlas_mtime = File.exist?(atlas_path) ? File.mtime(atlas_path).to_i : 0
+  def atlas_byte_size = File.exist?(atlas_path) ? File.size(atlas_path) : 0
 
   def atlas_items
-    @atlas_items ||= File.exist?(atlas_path) ? JSON.parse(File.read(atlas_path))["items"] : {}
+    File.exist?(atlas_path) ? JSON.parse(File.read(atlas_path))["items"] : {}
   end
 
   # the client writes names in lower case ("piece of hellfire armor"); the site in title case
   def display_name(name)
-    name.split(" ").each_with_index.map { |w, i| i.positive? && SMALL_WORDS.include?(w) ? w : w[0].upcase + w[1..] }.join(" ")
+    name.to_s.split.each_with_index.map { |w, i| i.positive? && SMALL_WORDS.include?(w) ? w : w[0].upcase + w[1..] }.join(" ")
   end
 end

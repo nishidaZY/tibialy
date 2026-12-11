@@ -125,7 +125,7 @@
   card.style.display = '';
 
   fetch('https://api.tibiadata.com/v4/market/' + encodeURIComponent(world) + '/item/' + marketId)
-    .then(function(r){ return r.json(); })
+    .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
     .then(function(data){
       var item = data.market && data.market.item;
       if (!item) { body.innerHTML = '<p class="text-stone-500">No market data for this world.</p>'; return; }
@@ -133,7 +133,7 @@
       var buy  = item.buy_statistics  || item.buyed  || {};
       var sell = item.sell_statistics || item.sold   || {};
       var fmt  = function(n){ return (n && n > 0) ? Number(n).toLocaleString() + ' gp' : '—'; };
-      var traders = function(n){ return (n && n > 0) ? n + ' transaction' + (n === 1 ? '' : 's') : 'no trades'; };
+      var traders = function(n){ var c = Number(n); return (c > 0) ? c.toLocaleString() + ' transaction' + (c === 1 ? '' : 's') : 'no trades'; };
 
       body.innerHTML =
         '<div class="grid grid-cols-2 gap-6">' +
@@ -155,5 +155,7 @@
     .catch(function(){
       body.innerHTML = '<p class="text-stone-500">Could not load live data.</p>';
     });
+
+  window.addEventListener('tibialy:world-cleared', function(){ card.style.display = 'none'; });
 })();
 </script>

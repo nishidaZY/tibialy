@@ -48,18 +48,24 @@ function figure(el, label, draw, { reach = 1.1 } = {}) {
   svg.setAttribute("role", "img");
   svg.setAttribute("aria-label", label);
   svg.style.cssText = "display:block;width:100%;height:auto;overflow:visible";
+  svg.innerHTML = STYLE;
+  const scene = document.createElementNS(NS, "g");
+  svg.appendChild(scene);
   el.replaceChildren(svg);
 
   const s = { near: 0, side: 0, vNear: 0, vSide: 0, t: 0 };
   let alvo = null; // { near, side } do ponteiro; null = ninguém por perto → anima sozinho
   let quieto = 0;
   let raf = 0;
+  let visible = true;
   let last = performance.now();
 
-  const render = () => (svg.innerHTML = STYLE + draw(s));
+  const render = () => (scene.innerHTML = draw(s));
 
   const onMove = (e) => {
+    if (!visible) return;
     const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return;
     const cx = r.left + r.width / 2;
     const cy = r.top + r.height / 2;
     const d = Math.hypot(e.clientX - cx, e.clientY - cy) / (Math.max(r.width, r.height) * reach);
@@ -69,6 +75,7 @@ function figure(el, label, draw, { reach = 1.1 } = {}) {
   };
 
   function tick(now) {
+    if (!visible) { raf = 0; return; }
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     s.t = now;
@@ -83,10 +90,20 @@ function figure(el, label, draw, { reach = 1.1 } = {}) {
     raf = requestAnimationFrame(tick); // laço contínuo; o navegador pausa o rAF com a aba escondida
   }
   function wake() {
-    if (!raf) {
+    if (!raf && visible) {
       last = performance.now();
       raf = requestAnimationFrame(tick);
     }
+  }
+
+  let io = null;
+  if (typeof IntersectionObserver !== "undefined") {
+    io = new IntersectionObserver((entries) => {
+      visible = entries.some((entry) => entry.isIntersecting);
+      if (visible) wake();
+      else if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    });
+    io.observe(el);
   }
 
   addEventListener("pointermove", onMove, { passive: true });
@@ -94,6 +111,8 @@ function figure(el, label, draw, { reach = 1.1 } = {}) {
   return {
     destroy() {
       cancelAnimationFrame(raf);
+      raf = 0;
+      if (io) io.disconnect();
       removeEventListener("pointermove", onMove);
       el.replaceChildren();
     },

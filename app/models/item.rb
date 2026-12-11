@@ -8,8 +8,9 @@ class Item < ApplicationRecord
 
   before_validation :set_slug
 
+  scope :marketable,     -> { where.not(market_item_id: nil) }
   scope :with_npc_price, -> { where("highest_npc_buy_price > 0") }
-  scope :search, ->(q) { where("name LIKE ?", "%#{q}%") if q.present? }
+  scope :search,         ->(q) { where("name LIKE ? ESCAPE '\\'", "%#{sanitize_sql_like(q.to_s.strip)}%") if q.present? }
   scope :by_value,        -> { order(highest_npc_buy_price: :desc) }
   scope :by_market_value, -> {
     order(

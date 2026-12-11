@@ -33,6 +33,8 @@ class LootAnalyzerController < ApplicationController
     end
 
     parsed = parse_loot(loot_text)
+    items_by_lower = preload_items_for(parsed)
+
     results = parsed.map do |entry|
       name_key      = entry[:name].downcase.strip
       name_singular = name_key.end_with?("s") ? name_key.delete_suffix("s") : name_key
@@ -55,9 +57,9 @@ class LootAnalyzerController < ApplicationController
           is_currency:    true
         }
       else
-        item = find_item(entry[:name])
+        item = find_item(entry[:name], items_by_lower)
         if item
-          best_buyer = item.npc_prices.where(price_type: "buy").order(price: :desc).first
+          best_buyer = item.best_buyer
           {
             original_name:    entry[:name],
             matched_name:     item.name,
@@ -107,8 +109,8 @@ class LootAnalyzerController < ApplicationController
         line = line.strip
         next if line.blank?
         # "NNNx a item name" or "NNNx an item name" or "NNNx item name"
-        if line =~ /\A(\d+)x\s+(?:an?\s+)?(.+)\z/i
-          { quantity: $1.to_i, name: $2.strip }
+        if line =~ /\A([\d,]+)x\s+(?:an?\s+)?(.+)\z/i
+          { quantity: $1.delete(",").to_i, name: $2.strip }
         end
       end
     end
@@ -129,8 +131,8 @@ class LootAnalyzerController < ApplicationController
       chunk = chunk.strip
       next if chunk.blank?
 
-      if chunk =~ /\A(\d+)\s+(.+)\z/
-        { quantity: $1.to_i, name: $2.strip }
+      if chunk =~ /\A([\d,]+)\s+(.+)\z/
+        { quantity: $1.delete(",").to_i, name: $2.strip }
       elsif chunk =~ /\Aan?\s+(.+)\z/i
         { quantity: 1, name: $1.strip }
       elsif chunk =~ /\A\d+\z/
@@ -141,22 +143,37 @@ class LootAnalyzerController < ApplicationController
     end
   end
 
-  def find_item(name)
+  # Batch-load all exact/plural item candidates and their buy prices in 2 queries instead of N+1.
+  def preload_items_for(entries)
+    candidates = entries.each_with_object([]) do |entry, list|
+      n = entry[:name].downcase.strip
+      singular = n.end_with?("s") ? n.delete_suffix("s") : n
+      next if CURRENCY_VALUES.key?(singular) || CURRENCY_VALUES.key?(n)
+
+      list << n
+      list << n.delete_suffix("s")  if n.end_with?("s")
+      list << n.delete_suffix("es") if n.end_with?("es")
+    end.uniq
+
+    return {} if candidates.empty?
+
+    Item.where("LOWER(name) IN (?)", candidates)
+        .includes(:buy_prices)
+        .index_by { |item| item.name.downcase }
+  end
+
+  def find_item(name, items_by_lower)
     n = name.downcase.strip
 
-    # 1) Exact match
-    item = Item.where("LOWER(name) = ?", n).first
+    # 1) Exact match, then singular ('s' / 'es') from the preloaded batch
+    item = items_by_lower[n] ||
+           (n.end_with?("s")  ? items_by_lower[n.delete_suffix("s")]  : nil) ||
+           (n.end_with?("es") ? items_by_lower[n.delete_suffix("es")] : nil)
     return item if item
 
-    # 2) Remove trailing 's' (plurals: "platinum coins" -> "platinum coin")
-    item = Item.where("LOWER(name) = ?", n.delete_suffix("s")).first
-    return item if item
-
-    # 3) Remove trailing 'es' ("war axes" -> "war axe")
-    item = Item.where("LOWER(name) = ?", n.delete_suffix("es")).first
-    return item if item
-
-    # 4) LIKE fallback — partial match
-    Item.where("LOWER(name) LIKE ?", "%#{n}%").first
+    # 2) Sanitized LIKE fallback — partial match (only for items not matched above)
+    Item.includes(:buy_prices)
+        .where("LOWER(name) LIKE ? ESCAPE '\\'", "%#{ActiveRecord::Base.sanitize_sql_like(n)}%")
+        .first
   end
 end

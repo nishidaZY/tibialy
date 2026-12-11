@@ -1,5 +1,6 @@
 require "nokogiri"
 require "json"
+require "open3"
 
 namespace :tibia do
   WIKI_API  = "https://www.tibiawiki.com.br/api.php"
@@ -74,8 +75,14 @@ namespace :tibia do
   CURL_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
   def curl_get(url, timeout = 20)
-    result = `curl -sL --max-time #{timeout} -H "Accept: text/html,application/xhtml+xml,*/*;q=0.8" -H "Accept-Language: pt-BR,pt;q=0.9" -A "#{CURL_UA}" "#{url}" 2>/dev/null`
-    result.empty? ? nil : result
+    out, status = Open3.capture2(
+      "curl", "-sL", "--max-time", timeout.to_s,
+      "-H", "Accept: text/html,application/xhtml+xml,*/*;q=0.8",
+      "-H", "Accept-Language: pt-BR,pt;q=0.9",
+      "-A", CURL_UA,
+      url
+    )
+    status.success? && !out.empty? ? out : nil
   end
 
   def fetch_category_members(category)
@@ -172,8 +179,8 @@ namespace :tibia do
   desc "Sync market IDs + NPC prices from api.tibiamarket.top (run after import)"
   task sync_market_ids: :environment do
     puts "📈 Fetching item metadata from TibiaMarket API..."
-    raw = `curl -sL --max-time 60 "https://api.tibiamarket.top/item_metadata" 2>/dev/null`
-    if raw.empty?
+    raw = curl_get("https://api.tibiamarket.top/item_metadata", 60)
+    if raw.nil?
       puts "❌ Could not reach api.tibiamarket.top"
       next
     end
@@ -195,38 +202,40 @@ namespace :tibia do
     npc_updated = 0
     not_found = []
 
-    metadata.each do |m|
-      key  = m["name"].to_s.downcase.strip
-      key2 = m["wiki_name"].to_s.downcase.strip
-      item = item_lookup[key] || item_lookup[key2]
+    Item.transaction do
+      metadata.each do |m|
+        key  = m["name"].to_s.downcase.strip
+        key2 = m["wiki_name"].to_s.downcase.strip
+        item = item_lookup[key] || item_lookup[key2]
 
-      unless item
-        not_found << m["name"]
-        next
-      end
-
-      item.market_item_id = m["id"]
-
-      # NPC prices from the API — more reliable than TibiaWiki HTML scraping
-      api_buys  = (m["npc_buy"]  || []).select { |p| p["price"].to_i > 0 }
-      api_sells = (m["npc_sell"] || []).select { |p| p["price"].to_i > 0 }
-
-      if api_buys.any? || api_sells.any?
-        item.npc_prices.delete_all
-        api_buys.each do |p|
-          item.npc_prices.build(npc_name: p["name"], npc_location: p["location"],
-                                price: p["price"].to_i, price_type: "buy")
+        unless item
+          not_found << m["name"]
+          next
         end
-        api_sells.each do |p|
-          item.npc_prices.build(npc_name: p["name"], npc_location: p["location"],
-                                price: p["price"].to_i, price_type: "sell")
-        end
-        item.highest_npc_buy_price = api_buys.map { |p| p["price"].to_i }.max || 0
-        npc_updated += 1
-      end
 
-      item.save!
-      matched += 1
+        item.market_item_id = m["id"]
+
+        # NPC prices from the API — more reliable than TibiaWiki HTML scraping
+        api_buys  = (m["npc_buy"]  || []).select { |p| p["price"].to_i > 0 }
+        api_sells = (m["npc_sell"] || []).select { |p| p["price"].to_i > 0 }
+
+        if api_buys.any? || api_sells.any?
+          item.npc_prices.delete_all
+          api_buys.each do |p|
+            item.npc_prices.build(npc_name: p["name"], npc_location: p["location"],
+                                  price: p["price"].to_i, price_type: "buy")
+          end
+          api_sells.each do |p|
+            item.npc_prices.build(npc_name: p["name"], npc_location: p["location"],
+                                  price: p["price"].to_i, price_type: "sell")
+          end
+          item.highest_npc_buy_price = api_buys.map { |p| p["price"].to_i }.max || 0
+          npc_updated += 1
+        end
+
+        item.save!
+        matched += 1
+      end
     end
 
     puts "✅ Done!"
@@ -348,10 +357,12 @@ namespace :tibia do
     errors = failed.size
 
     now = Time.current
-    prices.each do |id, list|
-      list.sort!
-      median = list.size.odd? ? list[list.size / 2] : (list[list.size / 2 - 1] + list[list.size / 2]) / 2
-      by_market[id].update_columns(avg_market_price: median, market_price_updated_at: now)
+    Item.transaction do
+      prices.each do |id, list|
+        list.sort!
+        median = list.size.odd? ? list[list.size / 2] : (list[list.size / 2 - 1] + list[list.size / 2]) / 2
+        by_market[id].update_columns(avg_market_price: median, market_price_updated_at: now)
+      end
     end
     puts "\n✅ #{prices.size} items priced from #{recent.size - errors} worlds (#{errors} failed)."
   end

@@ -951,13 +951,14 @@
     // how sure: the order kept, and no other item (or amount) the order allows here comes close;
     // the item's picture also has to be about as close as most slots' (not a look-alike of a missing one)
     const ok = order ? ORDERS[order] : () => true;
+    const textNoise = full.map(q => q.counts[0]?.e ?? 0).sort((x, y) => x - y)[full.length >> 1] || 1;
     full.forEach((s, i) => {
       const fits = h => (!full[i - 1] || ok(full[i - 1].pick, h)) && (!full[i + 1] || ok(h, full[i + 1].pick));
       const other = s.hyp.filter(h => h.id !== s.pick.id && fits(h)).reduce((a, b) => (!a || b.cost < a.cost ? b : a), null);
       const otherN = s.hyp.filter(h => h.id === s.pick.id && h.n !== s.pick.n && fits(h)).reduce((a, b) => (!a || b.cost < a.cost ? b : a), null);
       s.margin = other ? other.cost - s.pick.cost : 99; s.marginN = otherN ? otherN.cost - s.pick.cost : 99;
       s.fitI = s.pick.eI / noise;
-      s.fitT = s.pick.eT / (full.map(q => q.counts[0]?.e ?? 0).sort((x, y) => x - y)[full.length >> 1] || 1);
+      s.fitT = s.pick.eT / textNoise;
       s.broken = (full[i - 1] && !ok(full[i - 1].pick, s.pick)) || (full[i + 1] && !ok(s.pick, full[i + 1].pick));
       s.sure = !s.broken && s.margin >= 4 && s.pick.eI < 3 * noise;
       // a number of 1,000 or more is squeezed into the slot: trusted only when the value order backs it
